@@ -2,7 +2,7 @@ services:
   caffeine:
     # Built + pushed by this repo's CI to GHCR. In the server repo, pin to a
     # released tag by digest -- Renovate's pinDigests does this automatically.
-    image: ghcr.io/uppertoe/caffeination:latest@sha256:bd1f5143db032c3e5549ecf0e4e8e90fde3693d5473214e277ee85e3e2342173
+    image: ghcr.io/uppertoe/caffeination:latest@sha256:66040c167e3d5700858d6c06ba34c34e916808218b19ec08e56ee077c3441be2
     restart: unless-stopped
     # CIS Docker §5 runtime hardening. The app needs no extra capabilities and
     # binds only an internal port behind Caddy. The image already runs as the
