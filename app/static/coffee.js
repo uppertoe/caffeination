@@ -20,7 +20,11 @@ document.addEventListener("alpine:init", () => {
      viewport the same height and shrinks the visual one, Android (with the
      interactive-widget=resizes-content viewport hint) shrinks both. Reading
      visualViewport on each of its resize events covers both. Everything is
-     undone on blur, and on desktop (fine pointer) the directive is inert. */
+     undone on blur, and on desktop (fine pointer) the directive is inert.
+
+     Open any page with ?kbdebug to overlay the last few measurements
+     (viewport height, offsetTop, scroll, keyboard height) when diagnosing
+     keyboard behaviour on a real device. */
   Alpine.directive("keyboard-fit", (list, _binding, { cleanup }) => {
     const vv = window.visualViewport;
     const article = list.closest("article");
@@ -37,42 +41,94 @@ document.addEventListener("alpine:init", () => {
     const notifyScroll = () => list.dispatchEvent(new Event("scroll"));
 
     const reset = () => {
-      list.style.maxHeight = "";
-      document.body.style.paddingBottom = "";
+      setStyle(list, "maxHeight", "");
+      setStyle(document.body, "paddingBottom", "");
       notifyScroll();
     };
 
-    const fit = () => {
-      if (!focused()) { reset(); return; }
+    // Ignore readings that differ from the last applied one by only a few
+    // pixels. Safari reports visualViewport.offsetTop and height unreliably
+    // while the keyboard animates, and acting on that noise is what makes the
+    // page judder.
+    const TOLERANCE = 24;
+    let appliedCovered = 0;
+    let appliedMax = null;
+
+    const fit = (settled) => {
+      if (!focused()) { appliedCovered = 0; appliedMax = null; reset(); return; }
       // Height the keyboard is covering (0 where the layout viewport shrank).
-      const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      document.body.style.paddingBottom = covered ? covered + "px" : "";
-      if (tapped) {
-        const delta = input.getBoundingClientRect().top - vv.offsetTop - MARGIN;
+      // offsetTop is deliberately left out: Safari sometimes reports it as 0.
+      const covered = Math.max(0, Math.round(window.innerHeight - vv.height));
+      if (Math.abs(covered - appliedCovered) > TOLERANCE || (!covered && appliedCovered)) {
+        appliedCovered = covered;
+        setStyle(document.body, "paddingBottom", covered ? covered + "px" : "");
+      }
+      // Scroll the input into place once per tap, after the keyboard has
+      // settled. Re-aligning on every measurement makes each scroll fire
+      // another viewport event, which measures again.
+      let delta = 0;
+      if (tapped && settled) {
+        tapped = false;
+        delta = input.getBoundingClientRect().top - vv.offsetTop - MARGIN;
         if (Math.abs(delta) > 2) window.scrollBy(0, delta);
       }
-      const visibleBottom = vv.offsetTop + vv.height;
-      const room = visibleBottom - list.getBoundingClientRect().top - MARGIN;
-      list.style.maxHeight = Math.min(cssMax, Math.max(MIN_HEIGHT, room)) + "px";
-      notifyScroll();
+      const room = vv.offsetTop + vv.height - list.getBoundingClientRect().top - MARGIN;
+      const max = Math.round(Math.min(cssMax, Math.max(MIN_HEIGHT, room)));
+      if (appliedMax === null || Math.abs(max - appliedMax) > TOLERANCE) {
+        appliedMax = max;
+        list.style.maxHeight = max + "px";
+        notifyScroll();
+      }
+      if (debug) log(settled ? "fit*" : "fit", covered, Math.round(delta), max);
+    };
+
+    // Opt-in diagnostics: open the page with ?kbdebug and a small panel lists
+    // the last measurements. Nothing runs, and nothing is allocated, otherwise.
+    const debug = /[?&]kbdebug\b/.test(location.search);
+    let panel = null;
+    const lines = [];
+    const log = (kind, covered, delta, max) => {
+      if (!panel) {
+        panel = document.createElement("pre");
+        panel.style.cssText = "position:fixed;left:0;right:0;top:0;z-index:99;margin:0;" +
+          "padding:4px;font:10px/1.2 monospace;background:#000c;color:#0f0;pointer-events:none";
+        document.body.appendChild(panel);
+      }
+      lines.push([Math.round(performance.now()), kind, "ih", window.innerHeight,
+        "vh", Math.round(vv.height), "ot", Math.round(vv.offsetTop), "sy", Math.round(scrollY),
+        "cov", covered, "d", delta, "max", max].join(" "));
+      if (lines.length > 8) lines.shift();
+      panel.textContent = lines.join("\n");
+    };
+
+    // Write a style only when it changes, so a no-op measurement never
+    // invalidates layout.
+    const setStyle = (el, prop, value) => {
+      if (el.style[prop] !== value) el.style[prop] = value;
     };
 
     const schedule = () => {
       timers.forEach(clearTimeout);
       // Keyboards animate in; measure once soon and again when it has settled.
-      timers = [setTimeout(fit, 60), setTimeout(fit, 400)];
+      timers = [setTimeout(() => fit(false), 60), setTimeout(() => fit(true), 400)];
     };
 
     const onPointerDown = () => { tapped = true; };
     const onFocus = () => schedule();
-    const onBlur = () => { tapped = false; timers.forEach(clearTimeout); setTimeout(fit, 0); };
-    const onViewport = () => { if (focused()) fit(); };
+    const onBlur = () => { tapped = false; timers.forEach(clearTimeout); setTimeout(() => fit(false), 0); };
+    // Only the keyboard changing the viewport's size matters. Viewport scroll
+    // events also arrive as a result of our own scrolling and of Safari's, so
+    // they are ignored; resizes are coalesced to one measurement per frame.
+    let frame = 0;
+    const onViewport = () => {
+      if (!focused() || frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; fit(false); });
+    };
 
     input.addEventListener("pointerdown", onPointerDown);
     input.addEventListener("focus", onFocus);
     input.addEventListener("blur", onBlur);
     vv.addEventListener("resize", onViewport);
-    vv.addEventListener("scroll", onViewport);
 
     cleanup(() => {
       timers.forEach(clearTimeout);
@@ -80,8 +136,9 @@ document.addEventListener("alpine:init", () => {
       input.removeEventListener("focus", onFocus);
       input.removeEventListener("blur", onBlur);
       vv.removeEventListener("resize", onViewport);
-      vv.removeEventListener("scroll", onViewport);
+      cancelAnimationFrame(frame);
       document.body.style.paddingBottom = "";
+      if (panel) panel.remove();
     });
   });
 });
